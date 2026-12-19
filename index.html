@@ -107,8 +107,124 @@
   #confetti{position:fixed;inset:0;pointer-events:none;z-index:8}
   .nogl .hero{cursor:default}
 </style>
-<link rel="stylesheet" href="shared/kit.css">
-<script src="shared/kit.js"></script>
+<style>
+/* Inlined from kit.css */
+/* One type and overlay system for all sports. Loaded after each page's own <style>. */
+.titles{padding:0 14px}
+.kicker{font-size:clamp(10px,2.8vw,12px)!important;letter-spacing:.24em!important;padding:0 46px;line-height:1.6;text-wrap:balance}
+.titles h1{font-size:clamp(44px,12.4vw,108px);line-height:.95;text-wrap:balance}
+/* Solid, bright gold avoids the dark shadow showing through clipped gradients. */
+.titles h1 .one{background:none!important;-webkit-background-clip:border-box!important;background-clip:border-box!important;color:#ffe08a!important;-webkit-text-fill-color:#ffe08a!important;text-shadow:0 2px 2px rgba(0,0,0,.9),0 5px 20px rgba(0,0,0,.8)!important;filter:none!important;animation:none!important}
+.sub{font-size:clamp(13px,3.6vw,16px);font-weight:500;line-height:1.45;max-width:34ch;margin-inline:auto;text-wrap:balance}
+.hint{bottom:max(clamp(18px,4vh,40px),env(safe-area-inset-bottom));font-size:12px;letter-spacing:.22em}
+.mute{top:max(12px,env(safe-area-inset-top))}
+.event{font-size:clamp(24px,6.4vw,36px);letter-spacing:.01em}
+.lab{font-size:10px;letter-spacing:.2em}
+.val{font-size:clamp(24px,6.6vw,30px);line-height:1.15}
+.count b{font-size:clamp(26px,7vw,34px)}
+footer{letter-spacing:.2em;text-wrap:balance}
+.goaltext{font-size:clamp(72px,22vw,220px);white-space:nowrap}
+.goalsub{letter-spacing:.3em;padding:0 16px}
+@media (prefers-reduced-motion:reduce){.titles h1 .one,.btn.primary,.hint .ping{animation:none!important}}
+.kit-replay .info,.kit-replay .veil{opacity:0!important;visibility:hidden!important;pointer-events:none!important}
+.info,.veil{transition:opacity .35s}
+
+</style>
+<script>
+/* Inlined from kit.js */
+/* Shared fixes for every v2 sport page. Classic script: window.KIT. Pass THREE in once: KIT.init(THREE). */
+(() => {
+let T3; const tracked = [];
+const v = () => new T3.Vector3();
+const K = window.KIT = {
+  init(THREE){ T3 = THREE; return K; },
+
+  /* Two-bone reach. top=shoulder|hip, mid=elbow|knee, end=hand|ankle. Call AFTER poses/tweens, every frame.
+     pole = world direction the upper bone rotates away from the reach line; flip it if the joint bends the wrong way.
+     weight 0..1 blends from the keyframed pose into the reach, so contact eases in without popping. */
+  reach(top, mid, end, target, pole, weight = 1){
+    if (weight <= 0) return;
+    top.updateWorldMatrix(true, true);
+    const S = top.getWorldPosition(v()), E = mid.getWorldPosition(v()), H = end.getWorldPosition(v());
+    const L1 = S.distanceTo(E), L2 = E.distanceTo(H);
+    const q0 = top.quaternion.clone(), m0 = mid.quaternion.clone();
+    const dir = target.clone().sub(S), raw = dir.length() || 1e-3; dir.divideScalar(raw);
+    const d = T3.MathUtils.clamp(raw, Math.abs(L1 - L2) + .01, L1 + L2 - .005);
+    const a = Math.acos(T3.MathUtils.clamp((L1*L1 + d*d - L2*L2) / (2*L1*d), -1, 1));
+    const axis = v().crossVectors(dir, pole); if (axis.lengthSq() < 1e-8) axis.set(1, 0, 0); axis.normalize();
+    const upper = dir.clone().applyAxisAngle(axis, a);
+    const elbow = S.clone().addScaledVector(upper, L1);
+    const fore = S.clone().addScaledVector(dir, d).sub(elbow).normalize();
+    const parent = top.parent.getWorldQuaternion(new T3.Quaternion());
+    const y = upper.clone().negate(), x = v().crossVectors(upper, fore);
+    if (x.lengthSq() < 1e-8) x.copy(axis); x.normalize();
+    const z = v().crossVectors(x, y).normalize();
+    const world = new T3.Quaternion().setFromRotationMatrix(new T3.Matrix4().makeBasis(x, y, z));
+    top.quaternion.copy(parent.invert().multiply(world));
+    top.updateWorldMatrix(false, true);
+    const local = fore.clone().applyQuaternion(mid.parent.getWorldQuaternion(new T3.Quaternion()).invert());
+    mid.quaternion.setFromUnitVectors(end.position.clone().normalize(), local);
+    if (weight < 1){ top.quaternion.slerp(q0, 1 - weight); mid.quaternion.slerp(m0, 1 - weight); }
+    top.updateWorldMatrix(false, true);
+  },
+  arm(ch, side, target, pole, weight){ K.reach(ch.J["sh"+side], ch.J["el"+side], ch.J["hand"+side], target, pole || new T3.Vector3(side === "L" ? 1 : -1, -.3, -.6).applyQuaternion(ch.root.quaternion).negate(), weight); },
+  leg(ch, side, target, pole, weight){ K.reach(ch.J["hip"+side], ch.J["knee"+side], ch.J["ank"+side], target, pole || new T3.Vector3(0, 0, 1).applyQuaternion(ch.root.quaternion), weight); },
+
+  /* Put a prop (racket, stick, cue) in a hand. offset/rot are in hand space: grip at the prop's origin. */
+  hold(ch, side, prop, offset = [0, -.03, 0], rot = [0, 0, 0]){ ch.J["hand"+side].add(prop); prop.position.set(...offset); prop.rotation.set(...rot); return prop; },
+  /* Second hand onto the same grip: localPoint is in the prop's own space. */
+  secondHand(ch, side, prop, localPoint, pole, weight){ prop.updateWorldMatrix(true, false); K.arm(ch, side, prop.localToWorld(new T3.Vector3(...localPoint)), pole, weight); },
+
+  /* Track a character: feet never go under the floor (lift only, jumps untouched) and the chest breathes. */
+  track(ch, {floor = 0, ground = true, breathe = true} = {}){
+    const hips = ch.J.hips, lift = new T3.Group(); hips.parent.add(lift); lift.add(hips);
+    tracked.push({ch, lift, floor, ground, breathe, phase: tracked.length * 1.7}); return ch;
+  },
+  untrack(ch){ const t = tracked.find(t => t.ch === ch); if (t){ t.ground = false; t.lift.position.y = 0; } },
+  lowest(ch){ const b = new T3.Box3(); let y = Infinity; ch.root.updateWorldMatrix(true, true);
+    for (const s of ["L", "R"]) y = Math.min(y, b.setFromObject(ch.J["ank"+s]).min.y); return y; },
+  /* call once per frame after animation, before render */
+  tick(t){
+    for (const e of tracked){
+      if (e.breathe && e.ch.J.chest){ const s = 1 + Math.sin(t * 1.9 + e.phase) * .012; e.ch.J.chest.scale.set(s, 1 + (s - 1) * .5, s); }
+      if (!e.ground) continue;
+      e.lift.position.y = 0;
+      const sc = e.lift.getWorldScale(v()).y || 1, pen = e.floor - K.lowest(e.ch);
+      if (pen > 0) e.lift.position.y = pen / sc;
+    }
+  },
+
+  /* Real gravity path from a to b in dur seconds. f(sec, out) */
+  ballistic(a, b, dur, g = 9.8){
+    const vx = (b.x - a.x) / dur, vz = (b.z - a.z) / dur, vy = (b.y - a.y + .5 * g * dur * dur) / dur, o = a.clone();
+    return (s, out = v()) => out.set(o.x + vx*s, o.y + vy*s - .5*g*s*s, o.z + vz*s);
+  },
+  /* Loose ball after the play: falls, bounces, rolls, stops. state = {p, v}; call every frame. */
+  bounce(state, dt, {r = .11, floor = 0, e = .55, g = 9.8} = {}){
+    const {p, v: vel} = state; vel.y -= g * dt; p.addScaledVector(vel, dt);
+    if (p.y < floor + r){ p.y = floor + r; vel.y = Math.abs(vel.y) > .7 ? -vel.y * e : 0; vel.x *= .93; vel.z *= .93; }
+  },
+
+  /* Portrait phones: widen vertical fov so the action authored for a wider screen stays in frame. */
+  fov(fov, aspect, ref = .75){ return aspect >= ref ? fov : Math.min(78, 2 * Math.atan(Math.tan(fov * Math.PI / 360) * ref / aspect) * 180 / Math.PI); },
+};
+})();
+/* Same two-line kicker on every sport: event on top, sport below. */
+addEventListener("DOMContentLoaded", () => {
+  const k = document.querySelector(".kicker"); if (!k) return;
+  const [head, ...rest] = k.textContent.trim().split(" · "); if (!rest.length) return;
+  k.textContent = head; k.append(document.createElement("br"), rest.join(" · "));
+});
+/* On a second play, move the info card out of the way, then bring it back once the action is over. */
+(() => { let timer;
+  addEventListener("click", e => {
+    const hero = document.getElementById("hero"), info = document.getElementById("info");
+    if (!hero || !info || !hero.contains(e.target) || e.target.closest("#info, #mute") || info.classList.contains("sealed")) return;
+    hero.classList.add("kit-replay"); clearTimeout(timer); timer = setTimeout(() => hero.classList.remove("kit-replay"), 6500);
+  }, true);
+})();
+
+</script>
 </head>
 <body>
 <canvas id="confetti"></canvas>
@@ -201,7 +317,7 @@ let renderer;
 try {
   renderer = new THREE.WebGLRenderer({canvas, antialias: true, powerPreference: "high-performance", preserveDrawingBuffer: new URLSearchParams(location.search).has("debug")});
 } catch (e) {
-  document.documentElement.classList.add("nogl"); $("loader").style.opacity = 0; $("hint").style.display = "none";
+  document.documentElement.classList.add("nogl"); $("loader")?.style && ($("loader").style.opacity = 0); $("hint").style.display = "none";
   throw e;
 }
 renderer.setPixelRatio(Math.min(devicePixelRatio || 1, MOBILE ? 1.5 : 1.75));
